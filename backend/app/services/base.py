@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.metering import is_known_reading
 from app.store import store
 
 
@@ -46,7 +47,7 @@ class BaseModuleService:
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         missing = [
             field for field in self.REQUIRED_FIELDS
-            if not str(values.get(field) or "").strip()
+            if not self._field_present(values.get(field))
         ]
         if missing:
             return None, missing
@@ -59,7 +60,17 @@ class BaseModuleService:
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    @staticmethod
+    def _field_present(value: Any) -> bool:
+        """字段是否已填：数值 0 / 字符串「0」属于有效填写，空串与 None 才算缺。"""
+        return is_known_reading(value)
+
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        values: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"

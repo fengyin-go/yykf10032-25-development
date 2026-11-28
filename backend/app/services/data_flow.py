@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from app.services.metering import is_known_reading
 from app.store import store
 
 
@@ -136,7 +137,7 @@ def flow_meter_to_energy_alarm(meter_entry: dict[str, Any]) -> dict[str, Any] | 
     """仪表抄录审核通过后，若异常标记非空，则自动联动能耗分析申报异常。
 
     前提：meter_reading 状态已变为「已审核」
-    触发：异常标记字段非空
+    触发：异常标记字段非空，且起读已知（起读未知不得把本次读数当成异常用量）
     产物：energy_usage 中关联设备记录标记异常
     """
     if meter_entry.get("status") != "已审核":
@@ -144,6 +145,10 @@ def flow_meter_to_energy_alarm(meter_entry: dict[str, Any]) -> dict[str, Any] | 
 
     abnormal_tag = str(meter_entry.get("异常标记", "")).strip()
     if not abnormal_tag:
+        return None
+
+    # 起读未知时用量不可计算，不能把本次读数（如 140）当成已签异常用量
+    if not is_known_reading(meter_entry.get("上次读数")):
         return None
 
     # 在能耗分析中查找关联设备编号的记录

@@ -1,6 +1,6 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type { ActionResult, EntryRow, FinanceCheckResult, OverviewResult, PageResult } from '@/data/types'
 
 export { moduleMeta }
 
@@ -29,11 +29,25 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  values: Record<string, string> = {},
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, values }),
   })
+  return await response.json()
+}
+
+export async function financeCarryoverCheck(period?: string): Promise<FinanceCheckResult> {
+  const query = period ? `?period=${encodeURIComponent(period)}` : ''
+  const response = await request(`/api/energy_usage/finance-check${query}`)
+  if (!response.ok) throw new Error('财务结转资格检查失败')
+  return await response.json()
+}
+
+export async function energyPeriodSummary(period: string): Promise<Record<string, unknown>> {
+  const response = await request(`/api/energy_usage/period-summary?period=${encodeURIComponent(period)}`)
+  if (!response.ok) throw new Error('能耗全期汇总读取失败')
   return await response.json()
 }
 

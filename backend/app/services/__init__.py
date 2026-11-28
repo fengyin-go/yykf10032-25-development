@@ -11,6 +11,7 @@ from app.services.repair_order import RepairOrderService
 from app.services.spare_part import SparePartService
 from app.services.patrol_route import PatrolRouteService
 from app.services.meter_reading import MeterReadingService
+from app.services.meter_handover import MeterHandoverService
 from app.services.calibration import CalibrationService
 from app.services.safety_check import SafetyCheckService
 from app.services.energy_usage import EnergyUsageService
@@ -33,6 +34,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "spare_part": SparePartService(),
     "patrol_route": PatrolRouteService(),
     "meter_reading": MeterReadingService(),
+    "meter_handover": MeterHandoverService(),
     "calibration": CalibrationService(),
     "safety_check": SafetyCheckService(),
     "energy_usage": EnergyUsageService(),

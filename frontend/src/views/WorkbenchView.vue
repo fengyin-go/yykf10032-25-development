@@ -40,14 +40,14 @@
     <table class="data-table">
       <thead>
         <tr>
-          <th v-for="column in meta.fields" :key="column">{{ column }}</th>
+          <th v-for="column in tableColumns" :key="column">{{ column }}</th>
           <th>当前状态</th>
           <th>可执行动作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
-          <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
+          <td v-for="column in tableColumns" :key="column">{{ displayValue(row, column) }}</td>
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
@@ -63,24 +63,79 @@
           </td>
         </tr>
         <tr v-if="!rows.length">
-          <td :colspan="meta.fields.length + 2" class="empty-state">
+          <td :colspan="tableColumns.length + 2" class="empty-state">
             暂无{{ meta.name }}数据，可先登记{{ meta.entity }}
           </td>
         </tr>
       </tbody>
     </table>
 
+    <!-- 能耗分析：财务月账前结转资格检查，缺起读表段单列、不另计统计区间 -->
+    <section v-if="meta.key === 'energy_usage'" class="finance-panel" data-testid="finance-panel">
+      <header class="finance-head">
+        <h3>财务结转资格检查（月账前核对）</h3>
+        <div class="page-actions">
+          <input v-model="financePeriod" placeholder="统计区间，如 2026-11" data-testid="finance-period" />
+          <button class="btn" type="button" data-testid="finance-refresh" @click="loadFinanceCheck">刷新资格</button>
+        </div>
+      </header>
+      <p v-if="financeCheck" class="finance-summary">
+        可结转 {{ financeCheck.可结转条数 }} 条 · 待补起读 {{ financeCheck.待补起读条数 }} 条
+      </p>
+      <table v-if="financeCheck" class="data-table">
+        <thead>
+          <tr>
+            <th>能耗记录</th><th>设备编号</th><th>统计区间</th><th>起读确认状态</th>
+            <th>实用度数</th><th>结转资格</th><th>结转状态</th><th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in financeCheck.items" :key="String(item.id)" :data-eligible="String(item.可结转)">
+            <td>{{ item.id }}</td>
+            <td>{{ item.设备编号 }}</td>
+            <td>{{ item.统计区间 }}</td>
+            <td>{{ item.起读确认状态 }}</td>
+            <td>{{ item.实用度数 === '' ? '待起读' : item.实用度数 }}</td>
+            <td>{{ item.可结转 ? '可结转' : '不可结转' }}</td>
+            <td>{{ item.结转状态 }}</td>
+            <td>{{ item.说明 }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
         <label v-for="field in meta.fields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" required />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" />
         </label>
+        <p class="form-hint">
+          换表新表「上次读数」可留空表示起读未知；真实读数为 0 时请填写 0，系统不会用 0 代替未知起读。
+        </p>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
           <button class="btn primary" data-testid="submit-create" type="submit" :disabled="creating">
             {{ creating ? '提交中…' : '确认登记' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 动作补录弹窗：如换表凭据「补录起读」，空值不允许替代真实起读 -->
+    <div v-if="actionModal.show" class="modal-backdrop" data-testid="action-modal">
+      <form class="modal" @submit.prevent="submitAction">
+        <h3>{{ actionModal.action }} · {{ meta.entity }} {{ actionModal.rowId }}</h3>
+        <label v-for="field in actionModal.fields" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input v-model="actionModal.values[field]" :data-testid="`action-input-${field}`" />
+        </label>
+        <p class="form-hint">请填写真实读数（含 0）；留空表示未知，不能代替起读。</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="actionModal.show = false">取消</button>
+          <button class="btn primary" data-testid="submit-action" type="submit" :disabled="creating">
+            确认执行
           </button>
         </div>
       </form>
@@ -115,12 +170,13 @@ import { computed, onMounted, ref } from 'vue'
 import {
   createEntry,
   downloadEntries,
+  financeCarryoverCheck,
   listEntries,
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
 import { MODULES } from '@/data/modules'
-import type { EntryRow } from '@/data/types'
+import type { EntryRow, FinanceCheckResult } from '@/data/types'
 
 // 跨模块数据流定义
 const DATA_FLOW_DEFS: Record<string, { key: string, name: string, desc: string, source: string, target: string }> = {
@@ -148,6 +204,28 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const tableColumns = computed(() => [...meta.fields, ...(meta.computedFields ?? [])])
+const financePeriod = ref('')
+const financeCheck = ref<FinanceCheckResult | null>(null)
+const actionModal = ref<{
+  show: boolean
+  action: string
+  rowId: number
+  fields: string[]
+  values: Record<string, string>
+}>({ show: false, action: '', rowId: 0, fields: [], values: {} })
+
+function displayValue(row: EntryRow, column: string): string {
+  const value = row[column]
+  if (typeof value === 'boolean') {
+    return value ? '是' : '否'
+  }
+  if (value === null || value === undefined || value === '') {
+    // 起读未知等空值明确展示为「未知」，与真实 0 区分
+    return column === '上次读数' || column === '新表起读' ? '未知' : '—'
+  }
+  return String(value)
+}
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -209,12 +287,44 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  const fields = meta.actionFields?.[action] ?? []
+  if (fields.length) {
+    actionModal.value = {
+      show: true,
+      action,
+      rowId: Number(row.id),
+      fields,
+      values: Object.fromEntries(fields.map((field) => [field, ''])),
+    }
+    return
+  }
+  await executeAction(action, Number(row.id), {})
+}
+
+async function submitAction() {
+  const { action, rowId, values } = actionModal.value
+  await executeAction(action, rowId, values)
+  actionModal.value.show = false
+}
+
+async function executeAction(action: string, id: number, values: Record<string, string>) {
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.key, id, action, values)
     if (!result.ok) throw new Error(result.message)
     await reload()
+    if (meta.key === 'energy_usage') {
+      await loadFinanceCheck()
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function loadFinanceCheck() {
+  try {
+    financeCheck.value = await financeCarryoverCheck(financePeriod.value.trim() || undefined)
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '财务结转资格检查失败'
   }
 }
 
@@ -229,5 +339,47 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(() => {
+  void reload()
+  if (meta.key === 'energy_usage') {
+    void loadFinanceCheck()
+  }
+})
 </script>
+
+<style scoped>
+.finance-panel {
+  margin-top: 18px;
+  background: #fff;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.finance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.finance-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.finance-head input {
+  padding: 6px 8px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 6px;
+}
+.finance-summary {
+  margin: 8px 0;
+  font-size: 13px;
+  color: #475569;
+}
+.form-hint {
+  margin: 6px 0 10px;
+  font-size: 12px;
+  color: #b45309;
+  line-height: 1.5;
+}
+</style>
